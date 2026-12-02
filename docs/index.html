@@ -6,9 +6,11 @@
 <title>The Cookie Heist — a squirrel's defense-in-depth adventure</title>
 <style>
   html, body { margin: 0; padding: 0; height: 100%; background: #1b2440; display: flex;
-               align-items: center; justify-content: center; overflow: hidden; }
+               align-items: center; justify-content: center; overflow: hidden;
+               touch-action: none; overscroll-behavior: none; }
   canvas { max-width: 100vw; max-height: 100vh; width: auto; height: auto;
-           border-radius: 12px; box-shadow: 0 20px 60px rgba(0,0,0,.5); }
+           border-radius: 12px; box-shadow: 0 20px 60px rgba(0,0,0,.5);
+           touch-action: none; user-select: none; -webkit-user-select: none; }
 </style>
 </head>
 <body>
@@ -30,6 +32,38 @@ const keys = new Set();
 const pressed = new Set();     // edge-triggered, cleared each frame
 let clicks = [];               // {x,y} in canvas coords, cleared each frame
 
+function canvasXY(e) {
+  const r = canvas.getBoundingClientRect();
+  return { x: (e.clientX - r.left) * (W / r.width), y: (e.clientY - r.top) * (H / r.height) };
+}
+
+/* ---- on-screen D-pad (always visible; works with mouse AND touch) ---- */
+const DPAD = {
+  cx: 118, cy: 452, s: 54, g: 6,
+  held: { left: false, right: false, up: false, down: false },
+  edge: { left: false, right: false, up: false, down: false },
+};
+function dpadRects() {
+  const { cx, cy, s, g } = DPAD;
+  return {
+    up:    { x: cx - s / 2,         y: cy - s / 2 - s - g, w: s, h: s },
+    down:  { x: cx - s / 2,         y: cy + s / 2 + g,     w: s, h: s },
+    left:  { x: cx - s / 2 - s - g, y: cy - s / 2,         w: s, h: s },
+    right: { x: cx + s / 2 + g,     y: cy - s / 2,         w: s, h: s },
+  };
+}
+function dpadDirAt(x, y) {
+  const r = dpadRects();
+  for (const d of ['up', 'down', 'left', 'right'])
+    if (inRect(x, y, r[d].x, r[d].y, r[d].w, r[d].h)) return d;
+  return null;
+}
+// D-pad is only shown (and active) on the movement layers — the Moat, Fence, and Dog
+function dpadActive() { return game.state === 'play' && game.idx < 3; }
+const DIR_KEYS = { left: ['arrowleft', 'a'], right: ['arrowright', 'd'], up: ['arrowup', 'w'], down: ['arrowdown', 's'] };
+function heldDir(dir)  { return DIR_KEYS[dir].some(k => keys.has(k)) || DPAD.held[dir]; }
+function edgeDir(dir)  { return DIR_KEYS[dir].some(k => pressed.has(k)) || DPAD.edge[dir]; }
+
 window.addEventListener('keydown', e => {
   const k = e.key.toLowerCase();
   if ([' ','arrowup','arrowdown','arrowleft','arrowright'].includes(k)) e.preventDefault();
@@ -37,10 +71,42 @@ window.addEventListener('keydown', e => {
   keys.add(k);
 });
 window.addEventListener('keyup', e => keys.delete(e.key.toLowerCase()));
+
+// gameplay taps/clicks — a D-pad tap on a movement layer is movement, not an action
 canvas.addEventListener('click', e => {
-  const r = canvas.getBoundingClientRect();
-  clicks.push({ x: (e.clientX - r.left) * (W / r.width), y: (e.clientY - r.top) * (H / r.height) });
+  const { x, y } = canvasXY(e);
+  if (dpadActive() && dpadDirAt(x, y)) return;
+  clicks.push({ x, y });
 });
+
+// D-pad: press-and-hold via unified pointer events (mouse + touch)
+const activeDpad = new Map();   // pointerId -> direction
+canvas.addEventListener('pointerdown', e => {
+  if (!dpadActive()) return;
+  const { x, y } = canvasXY(e);
+  const d = dpadDirAt(x, y);
+  if (d) { activeDpad.set(e.pointerId, d); DPAD.held[d] = true; DPAD.edge[d] = true; }
+});
+canvas.addEventListener('pointermove', e => {
+  if (!activeDpad.has(e.pointerId)) return;
+  const prev = activeDpad.get(e.pointerId);
+  const { x, y } = canvasXY(e);
+  const d = dpadDirAt(x, y);
+  if (d !== prev) {
+    if (prev) DPAD.held[prev] = false;
+    activeDpad.set(e.pointerId, d || null);
+    if (d) DPAD.held[d] = true;
+  }
+});
+function endDpad(e) {
+  if (!activeDpad.has(e.pointerId)) return;
+  const d = activeDpad.get(e.pointerId);
+  if (d) DPAD.held[d] = false;
+  activeDpad.delete(e.pointerId);
+}
+canvas.addEventListener('pointerup', endDpad);
+canvas.addEventListener('pointercancel', endDpad);
+
 function anyClick() { if (clicks.length) { clicks = []; return true; } return false; }
 function keyOrClick() { return pressed.has(' ') || pressed.has('enter') || anyClick(); }
 
@@ -97,6 +163,26 @@ function sign(x, y, lines) {
   rr(x - w / 2, y - 110, w, 78, 10, '#f0d9a8');
   ctx.strokeStyle = '#8a5a2b'; ctx.lineWidth = 4; ctx.stroke();
   lines.forEach((l, i) => txt(l, x, y - 88 + i * 22, 17, '#5c3d16'));
+}
+
+function drawDpad() {
+  const r = dpadRects();
+  ctx.save();
+  for (const d of ['up', 'down', 'left', 'right']) {
+    const b = r[d], active = DPAD.held[d];
+    ctx.globalAlpha = active ? 0.92 : 0.5;
+    rr(b.x, b.y, b.w, b.h, 12, active ? '#ffd94a' : 'rgba(255,255,255,.7)');
+    ctx.strokeStyle = 'rgba(50,60,80,.55)'; ctx.lineWidth = 2; ctx.stroke();
+    ctx.fillStyle = 'rgba(50,60,80,.8)';
+    const cx = b.x + b.w / 2, cy = b.y + b.h / 2, s = 12;
+    ctx.beginPath();
+    if (d === 'up')         { ctx.moveTo(cx, cy - s); ctx.lineTo(cx - s, cy + s); ctx.lineTo(cx + s, cy + s); }
+    else if (d === 'down')  { ctx.moveTo(cx, cy + s); ctx.lineTo(cx - s, cy - s); ctx.lineTo(cx + s, cy - s); }
+    else if (d === 'left')  { ctx.moveTo(cx - s, cy);  ctx.lineTo(cx + s, cy - s); ctx.lineTo(cx + s, cy + s); }
+    else                    { ctx.moveTo(cx + s, cy);  ctx.lineTo(cx - s, cy - s); ctx.lineTo(cx - s, cy + s); }
+    ctx.closePath(); ctx.fill();
+  }
+  ctx.restore();
 }
 
 /* ---------------- creatures & props ---------------- */
@@ -352,8 +438,8 @@ LEVELS.push({
       this.nextSpawn = 1.2 + Math.random() * 1.8;            // next fish in 1.2–3.0s
     }
     this.fish = this.fish.filter(f => this.t < f.until);
-    if (pressed.has('arrowleft') || pressed.has('a')) this.tryMove(-1);
-    if (pressed.has('arrowright') || pressed.has('d')) this.tryMove(1);
+    if (edgeDir('left')) this.tryMove(-1);
+    if (edgeDir('right')) this.tryMove(1);
   },
   tryMove(d) {
     const next = this.pad + d;
@@ -433,8 +519,8 @@ LEVELS.push({
   update(dt) {
     this.t = (this.t || 0) + dt;
     const sp = 240 * dt;
-    if (keys.has('arrowleft') || keys.has('a')) this.x -= sp;
-    if (keys.has('arrowright') || keys.has('d')) this.x += sp;
+    if (heldDir('left')) this.x -= sp;
+    if (heldDir('right')) this.x += sp;
     this.x = Math.max(60, Math.min(900, this.x));
     const beamX = 480 + Math.sin(this.t * 0.9) * 340;
     if (Math.abs(this.x - beamX) < 55) this.spot = Math.min(1.2, this.spot + dt * 0.9);
@@ -496,10 +582,10 @@ LEVELS.push({
   update(dt) {
     this.t = (this.t || 0) + dt;
     const sp = 230 * dt;
-    if (keys.has('arrowleft') || keys.has('a')) this.x -= sp;
-    if (keys.has('arrowright') || keys.has('d')) this.x += sp;
-    if (keys.has('arrowup') || keys.has('w')) this.y -= sp;
-    if (keys.has('arrowdown') || keys.has('s')) this.y += sp;
+    if (heldDir('left')) this.x -= sp;
+    if (heldDir('right')) this.x += sp;
+    if (heldDir('up')) this.y -= sp;
+    if (heldDir('down')) this.y += sp;
     this.x = Math.max(50, Math.min(910, this.x));
     this.y = Math.max(120, Math.min(505, this.y));
     // danger zone while awake
@@ -1115,11 +1201,14 @@ function frame(now) {
       const L = LEVELS[game.idx];
       game.levelT += dt;
       L.update(dt);
-      if (game.state === 'play') L.draw();
-      drawHUD();
-      if (game.flash > 0) {
-        ctx.fillStyle = `rgba(224,83,58,${game.flash * 0.35})`;
-        ctx.fillRect(0, 0, W, H);
+      if (game.state === 'play') {
+        L.draw();
+        drawHUD();
+        if (dpadActive()) drawDpad();
+        if (game.flash > 0) {
+          ctx.fillStyle = `rgba(224,83,58,${game.flash * 0.35})`;
+          ctx.fillRect(0, 0, W, H);
+        }
       }
       break;
     }
@@ -1145,7 +1234,7 @@ function frame(now) {
   }
 
   pressed.clear();
-  if (game.state === 'play') { /* clicks already consumed by levels */ }
+  DPAD.edge.left = DPAD.edge.right = DPAD.edge.up = DPAD.edge.down = false;
   clicks = [];
   requestAnimationFrame(frame);
 }
