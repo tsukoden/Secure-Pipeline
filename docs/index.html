@@ -1,0 +1,1155 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>The Cookie Heist — a squirrel's defense-in-depth adventure</title>
+<style>
+  html, body { margin: 0; padding: 0; height: 100%; background: #1b2440; display: flex;
+               align-items: center; justify-content: center; overflow: hidden; }
+  canvas { max-width: 100vw; max-height: 100vh; width: auto; height: auto;
+           border-radius: 12px; box-shadow: 0 20px 60px rgba(0,0,0,.5); }
+</style>
+</head>
+<body>
+<canvas id="c" width="960" height="540"></canvas>
+<script>
+"use strict";
+/* ============================================================
+   THE COOKIE HEIST
+   A squirrel breaks through 8 security layers to reach the cookie.
+   Plain HTML/JS/Canvas. No assets, no build step.
+   ============================================================ */
+
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+const W = 960, H = 540, HUD_H = 60;
+
+/* ---------------- input ---------------- */
+const keys = new Set();
+const pressed = new Set();     // edge-triggered, cleared each frame
+let clicks = [];               // {x,y} in canvas coords, cleared each frame
+
+window.addEventListener('keydown', e => {
+  const k = e.key.toLowerCase();
+  if ([' ','arrowup','arrowdown','arrowleft','arrowright'].includes(k)) e.preventDefault();
+  if (!e.repeat) pressed.add(k);
+  keys.add(k);
+});
+window.addEventListener('keyup', e => keys.delete(e.key.toLowerCase()));
+canvas.addEventListener('click', e => {
+  const r = canvas.getBoundingClientRect();
+  clicks.push({ x: (e.clientX - r.left) * (W / r.width), y: (e.clientY - r.top) * (H / r.height) });
+});
+function anyClick() { if (clicks.length) { clicks = []; return true; } return false; }
+function keyOrClick() { return pressed.has(' ') || pressed.has('enter') || anyClick(); }
+
+/* ---------------- tiny sound ---------------- */
+let AC = null;
+function beep(f, d = 0.08, type = 'square', vol = 0.04) {
+  try {
+    AC = AC || new (window.AudioContext || window.webkitAudioContext)();
+    const o = AC.createOscillator(), g = AC.createGain();
+    o.type = type; o.frequency.value = f;
+    g.gain.setValueAtTime(vol, AC.currentTime);
+    g.gain.exponentialRampToValueAtTime(0.0001, AC.currentTime + d);
+    o.connect(g).connect(AC.destination);
+    o.start(); o.stop(AC.currentTime + d);
+  } catch (e) { /* audio unavailable — fine */ }
+}
+const sfx = {
+  hop:   () => beep(520, .06),
+  pick:  () => beep(760, .07, 'sine'),
+  win:   () => { beep(523,.09); setTimeout(()=>beep(659,.09),90); setTimeout(()=>beep(784,.14),180); },
+  fail:  () => beep(140, .22, 'sawtooth', .05),
+  nibble:() => beep(300, .05, 'triangle', .06),
+};
+
+/* ---------------- drawing helpers ---------------- */
+const FONT = '"Trebuchet MS","Comic Sans MS",system-ui,sans-serif';
+function txt(str, x, y, size, color, align = 'center', bold = true) {
+  ctx.font = (bold ? 'bold ' : '') + size + 'px ' + FONT;
+  ctx.fillStyle = color; ctx.textAlign = align; ctx.textBaseline = 'middle';
+  ctx.fillText(str, x, y);
+}
+function rr(x, y, w, h, r, fill) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
+  if (fill) { ctx.fillStyle = fill; ctx.fill(); }
+}
+function inRect(mx, my, x, y, w, h) { return mx >= x && mx <= x + w && my >= y && my <= y + h; }
+function dist(ax, ay, bx, by) { return Math.hypot(ax - bx, ay - by); }
+
+function sky(y0, y1, top, bottom) {
+  const g = ctx.createLinearGradient(0, y0, 0, y1);
+  g.addColorStop(0, top); g.addColorStop(1, bottom);
+  ctx.fillStyle = g; ctx.fillRect(0, y0, W, y1 - y0);
+}
+function grass(y, h) { ctx.fillStyle = '#5fae52'; ctx.fillRect(0, y, W, h); }
+function sign(x, y, lines) {
+  ctx.fillStyle = '#8a5a2b'; ctx.fillRect(x - 5, y - 40, 10, 70);           // post
+  const w = Math.max(...lines.map(l => l.length)) * 9.5 + 24;
+  rr(x - w / 2, y - 110, w, 78, 10, '#f0d9a8');
+  ctx.strokeStyle = '#8a5a2b'; ctx.lineWidth = 4; ctx.stroke();
+  lines.forEach((l, i) => txt(l, x, y - 88 + i * 22, 17, '#5c3d16'));
+}
+
+/* ---------------- creatures & props ---------------- */
+function drawSquirrel(x, y, s, flip, t, mood = 'normal') {
+  // y = feet
+  ctx.save(); ctx.translate(x, y); ctx.scale(flip ? -s : s, s);
+  const wag = Math.sin(t * 6) * 0.35;
+  // tail
+  ctx.save(); ctx.rotate(wag * 0.4);
+  ctx.fillStyle = '#c98a4b';
+  ctx.beginPath();
+  ctx.moveTo(-8, -14);
+  ctx.bezierCurveTo(-34, -18, -40, -58, -18, -66);
+  ctx.bezierCurveTo(-4, -71, 2, -52, -4, -34);
+  ctx.bezierCurveTo(-5, -24, -6, -18, -8, -14);
+  ctx.closePath(); ctx.fill();
+  ctx.restore();
+  // body
+  ctx.fillStyle = '#a9714b';
+  ctx.beginPath(); ctx.ellipse(0, -22, 16, 24, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = '#e8c79a';
+  ctx.beginPath(); ctx.ellipse(3, -18, 10, 15, 0, 0, Math.PI * 2); ctx.fill();
+  // legs
+  ctx.fillStyle = '#a9714b';
+  ctx.beginPath(); ctx.ellipse(-8, -3, 5, 4, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.beginPath(); ctx.ellipse(8, -3, 5, 4, 0, 0, Math.PI * 2); ctx.fill();
+  // head
+  ctx.fillStyle = '#a9714b';
+  ctx.beginPath(); ctx.arc(10, -52, 13, 0, Math.PI * 2); ctx.fill();
+  // ears
+  ctx.beginPath(); ctx.ellipse(2, -64, 4, 7, -0.4, 0, Math.PI * 2); ctx.fill();
+  ctx.beginPath(); ctx.ellipse(14, -65, 4, 7, 0.3, 0, Math.PI * 2); ctx.fill();
+  // face
+  ctx.fillStyle = '#fff';
+  ctx.beginPath(); ctx.ellipse(15, -52, 7, 6, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = '#222';
+  const blink = (Math.floor(t * 0.9) % 5 === 0) && mood === 'normal';
+  if (blink) { ctx.fillRect(16, -53, 4, 1.6); }
+  else { ctx.beginPath(); ctx.arc(17.5, -52, 2.4, 0, Math.PI * 2); ctx.fill(); }
+  // nose + mouth
+  ctx.beginPath(); ctx.arc(22.5, -49, 1.8, 0, Math.PI * 2); ctx.fill();
+  if (mood === 'happy') { ctx.strokeStyle = '#222'; ctx.lineWidth = 1.5;
+    ctx.beginPath(); ctx.arc(19, -46, 3.5, 0.2, Math.PI - 0.6); ctx.stroke(); }
+  ctx.restore();
+}
+
+function drawAcorn(x, y, s, dead) {
+  ctx.save(); ctx.translate(x, y); ctx.scale(s, s);
+  ctx.globalAlpha = dead ? 0.28 : 1;
+  ctx.fillStyle = '#c98a4b';
+  ctx.beginPath(); ctx.ellipse(0, 2, 7, 9, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = '#7a4a1e';
+  ctx.beginPath(); ctx.arc(0, -3, 8.5, Math.PI, 0); ctx.fill();
+  ctx.fillRect(-8.5, -4, 17, 3);
+  ctx.fillRect(-1, -13, 2.4, 4);
+  ctx.restore(); ctx.globalAlpha = 1;
+}
+
+function drawCookie(x, y, r, nibbles) {
+  ctx.save(); ctx.translate(x, y);
+  const start = -Math.PI / 2, each = (Math.PI * 2) / 3;
+  ctx.fillStyle = '#d9a05b';
+  for (let i = 0; i < 3; i++) {
+    if (i < nibbles) continue;
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.arc(0, 0, r, start + i * each + 0.06, start + (i + 1) * each - 0.06);
+    ctx.closePath(); ctx.fill();
+  }
+  ctx.strokeStyle = '#b8813f'; ctx.lineWidth = 3;
+  ctx.beginPath(); ctx.arc(0, 0, r, 0, Math.PI * 2); ctx.stroke();
+  // chips (skip nibbled wedges)
+  ctx.fillStyle = '#5b3a1e';
+  [[-r*0.35, -r*0.3], [r*0.3, -r*0.42], [0, r*0.25], [-r*0.42, r*0.28], [r*0.42, r*0.3]]
+    .filter((_, i) => i >= nibbles).forEach(([cx, cy]) => {
+      ctx.beginPath(); ctx.arc(cx, cy, r * 0.09, 0, Math.PI * 2); ctx.fill();
+    });
+  ctx.restore();
+}
+
+function drawHouse(x, y, w, h, doorColor) {
+  ctx.fillStyle = '#e8b06a'; ctx.fillRect(x, y + h * 0.3, w, h * 0.7);
+  ctx.fillStyle = '#b3543a';
+  ctx.beginPath();
+  ctx.moveTo(x - 14, y + h * 0.32); ctx.lineTo(x + w / 2, y); ctx.lineTo(x + w + 14, y + h * 0.32);
+  ctx.closePath(); ctx.fill();
+  ctx.fillStyle = doorColor; ctx.fillRect(x + w / 2 - 16, y + h - 46, 32, 46);
+  ctx.fillStyle = '#ffe9a8'; ctx.fillRect(x + 14, y + h * 0.45, 26, 26);
+  ctx.fillStyle = '#ffe9a8'; ctx.fillRect(x + w - 40, y + h * 0.45, 26, 26);
+}
+
+function drawPaw(x, y, s, color) {
+  ctx.save(); ctx.translate(x, y); ctx.scale(s, s); ctx.fillStyle = color;
+  ctx.beginPath(); ctx.ellipse(0, 5, 9, 7, 0, 0, Math.PI * 2); ctx.fill();
+  [[-9, -4], [-3, -8], [3, -8], [9, -4]].forEach(([px, py]) => {
+    ctx.beginPath(); ctx.arc(px, py, 3.4, 0, Math.PI * 2); ctx.fill();
+  });
+  ctx.restore();
+}
+
+function drawKey(x, y, s, star, tint) {
+  ctx.save(); ctx.translate(x, y); ctx.scale(s, s); ctx.rotate(0.5);
+  ctx.fillStyle = star ? '#ffd94a' : '#cfd6e4';
+  ctx.strokeStyle = '#5c6678'; ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.arc(0, -16, 8, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+  ctx.fillStyle = tint || '#f4f6fb';
+  rr(-3, -8, 6, 30, 2, '#cfd6e4');
+  ctx.fillRect(3, 14, 7, 4); ctx.fillRect(3, 21, 5, 4);
+  if (star) {
+    ctx.fillStyle = '#7a4a1e';
+    ctx.font = 'bold 12px ' + FONT; ctx.textAlign = 'center';
+    ctx.fillText('★', 0, -15);
+  }
+  ctx.restore();
+}
+
+function drawDog(x, y, t, awake) {
+  ctx.save(); ctx.translate(x, y);
+  ctx.fillStyle = '#8a5a2b';
+  ctx.beginPath(); ctx.ellipse(0, -20, 52, 30, 0, 0, Math.PI * 2); ctx.fill();   // body
+  ctx.beginPath(); ctx.ellipse(-24, -34, 30, 12, -0.5, 0, Math.PI * 2); ctx.fill(); // tail
+  ctx.fillStyle = '#9c6a36';
+  ctx.beginPath(); ctx.arc(50, -44, 24, 0, Math.PI * 2); ctx.fill();            // head
+  ctx.beginPath(); ctx.ellipse(38, -62, 8, 16, -0.35, 0, Math.PI * 2); ctx.fill(); // ear
+  ctx.fillStyle = '#fff';
+  if (awake) {
+    ctx.beginPath(); ctx.arc(52, -48, 5, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#222'; ctx.beginPath(); ctx.arc(53, -48, 2.4, 0, Math.PI * 2); ctx.fill();
+  } else {
+    ctx.strokeStyle = '#222'; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.moveTo(47, -48); ctx.lineTo(58, -48); ctx.stroke();
+    ctx.fillStyle = '#fff';
+    for (let i = 0; i < 3; i++) {
+      const zt = (t * 0.7 + i * 0.4) % 1.2;
+      ctx.globalAlpha = 1 - zt / 1.2;
+      txt('z', 70 + zt * 14, -60 - zt * 22, 14 + i * 3, '#fff');
+    }
+    ctx.globalAlpha = 1;
+  }
+  ctx.fillStyle = '#222'; ctx.beginPath(); ctx.arc(72, -42, 4, 0, Math.PI * 2); ctx.fill(); // nose
+  if (awake) { ctx.fillStyle = '#e87a8a';
+    ctx.beginPath(); ctx.ellipse(66, -30, 5, 8, 0.3, 0, Math.PI * 2); ctx.fill(); }
+  // legs
+  ctx.fillStyle = '#8a5a2b';
+  [[-34, 0], [-12, 0], [16, 0], [34, 0]].forEach(([lx]) => {
+    ctx.beginPath(); ctx.ellipse(lx, -8, 8, 10, 0, 0, Math.PI * 2); ctx.fill();
+  });
+  ctx.restore();
+}
+
+function drawBone(x, y, glow) {
+  ctx.save(); ctx.translate(x, y);
+  if (glow) { ctx.fillStyle = 'rgba(255,217,74,.35)';
+    ctx.beginPath(); ctx.arc(0, 0, 22 + Math.sin(performance.now()/200) * 3, 0, Math.PI * 2); ctx.fill(); }
+  ctx.fillStyle = '#fff';
+  rr(-10, -4, 20, 8, 4, '#fff');
+  [[-10, -5], [-10, 5], [10, -5], [10, 5]].forEach(([bx, by]) => {
+    ctx.beginPath(); ctx.arc(bx, by, 5, 0, Math.PI * 2); ctx.fill();
+  });
+  ctx.restore();
+}
+
+/* ---------------- game state ---------------- */
+const game = {
+  state: 'title',   // title | intro | lintro | play | debrief | over | win
+  lives: 5, score: 0, idx: 0,
+  levelT: 0,        // time spent in current level (incl. failed attempts)
+  lastBonus: 0, lastBase: 0,
+  inv: 0,           // invulnerability timer after a fail
+  flash: 0,         // red flash timer
+  confetti: [],
+};
+function resetGame() {
+  game.lives = 5; game.score = 0; game.idx = 0;
+  game.levelT = 0; game.inv = 0; game.flash = 0;
+  startLevelIntro();
+}
+function startLevelIntro() {
+  game.levelT = 0; game.state = 'lintro';
+}
+function failLevel(customReset) {
+  if (game.inv > 0) return;
+  game.lives--; game.flash = 0.7; game.inv = 1.1;
+  sfx.fail();
+  if (game.lives <= 0) { game.state = 'over'; return; }
+  if (customReset) customReset(); else LEVELS[game.idx].init();
+}
+function clearLevel() {
+  game.inv = 0;
+  const base = 100;
+  const bonus = Math.max(0, 300 - Math.floor(game.levelT) * 10);
+  game.lastBase = base; game.lastBonus = bonus;
+  game.score += base + bonus;
+  sfx.win();
+  game.state = 'debrief';
+}
+
+/* ============================================================
+   LEVELS — each is a mini-game.
+   init()        reset level state
+   update(dt)    advance; call clearLevel() to win, failLevel() to lose a life
+   draw()        render the play area (below the HUD)
+   sign / debrief — the education layer
+   ============================================================ */
+const LEVELS = [];
+
+/* ---------- 1 · THE MOAT — lily-pad hop ---------- */
+LEVELS.push({
+  name: 'The Moat',
+  sign: ['First wall:', 'the moat!'],
+  debrief: {
+    layer: 'Layer 1 · The Moat',
+    real: 'Network Perimeter',
+    body: 'The moat is the outer wall around everything. Most squirrels give up at the water and never even sniff a cookie.',
+    fact: 'Perimeter defenses (firewalls, filters, edge protection) stop the vast majority of trouble before it ever reaches the inside.',
+  },
+  init() {
+    this.pad = 0; this.splash = 0;
+    this.fish = [];       // {pad, warnAt, fishAt, until} — randomly placed, never a wall
+    this.nextSpawn = 3.0; // 3 calm seconds at the start of the level
+  },
+  spawnFish() {
+    const swimming = this.fish.filter(f => this.t >= f.fishAt);
+    if (swimming.length >= 2) return;                        // hard cap: max 2 fish at once
+    const banned = new Set([this.pad - 1]);                  // never the pad the squirrel is on
+    for (const f of this.fish) {                             // keep fish spread out, not in a row
+      banned.add(f.pad); banned.add(f.pad - 1); banned.add(f.pad + 1);
+    }
+    const free = [0, 1, 2, 3, 4, 5].filter(i => !banned.has(i));
+    if (!free.length) return;
+    const pad = free[Math.floor(Math.random() * free.length)];
+    this.fish.push({ pad, warnAt: this.t, fishAt: this.t + 2, until: this.t + 3.5 });
+  },
+  padState(i) {
+    for (const f of this.fish) {
+      if (f.pad !== i) continue;
+      if (this.t >= f.fishAt) return 'fish';
+      if (this.t >= f.warnAt) return 'warn';
+    }
+    return 'safe';
+  },
+  retreat() {
+    let p = this.pad;
+    while (p > 1 && this.padState(p - 2) === 'fish') p--;
+    this.pad = Math.max(p - 1, 0);
+    this.splash = 0.5;
+  },
+  update(dt) {
+    this.t = (this.t || 0) + dt; this.splash = Math.max(0, this.splash - dt);
+    this.nextSpawn -= dt;
+    if (this.nextSpawn <= 0) {
+      this.spawnFish();
+      this.nextSpawn = 1.2 + Math.random() * 1.8;            // next fish in 1.2–3.0s
+    }
+    this.fish = this.fish.filter(f => this.t < f.until);
+    if (pressed.has('arrowleft') || pressed.has('a')) this.tryMove(-1);
+    if (pressed.has('arrowright') || pressed.has('d')) this.tryMove(1);
+  },
+  tryMove(d) {
+    const next = this.pad + d;
+    if (next < 0 || next > 6) return;
+    sfx.hop();
+    if (next > 0 && next < 6 && this.padState(next - 1) === 'fish') {
+      this.splash = 0.6;
+      failLevel(() => this.retreat());
+      return;
+    }
+    this.pad = next;
+    if (this.pad === 6) clearLevel();
+  },
+  draw() {
+    sky(0, 420, '#8ed0f0', '#cdeefb');
+    ctx.fillStyle = '#3f8fd0'; ctx.fillRect(0, 330, W, 130);           // water
+    ctx.strokeStyle = 'rgba(255,255,255,.5)'; ctx.lineWidth = 2;
+    for (let i = 0; i < 8; i++) {
+      ctx.beginPath();
+      for (let x = 0; x <= W; x += 20)
+        ctx.lineTo(x, 355 + i * 15 + Math.sin(x / 40 + this.t * 2 + i) * 4);
+      ctx.stroke();
+    }
+    // shores
+    ctx.fillStyle = '#5fae52';
+    ctx.fillRect(0, 320, 90, 140); ctx.fillRect(870, 320, 90, 140);
+    grass(460, 80);
+    // lily pads
+    for (let i = 0; i < 6; i++) {
+      const x = 150 + i * 120, y = 395;
+      const st = this.padState(i);
+      ctx.fillStyle = st === 'fish' ? '#4d9445' : '#6fbf5e';
+      ctx.beginPath(); ctx.ellipse(x, y, 44, 15, 0, 0, Math.PI * 2); ctx.fill();
+      if (st === 'warn') { // white ring — this pad goes wet in 2 seconds!
+        const pr = 22 + Math.sin(this.t * 9) * 4;
+        ctx.strokeStyle = 'rgba(255,255,255,.95)'; ctx.lineWidth = 3;
+        ctx.beginPath(); ctx.arc(x, y, pr, 0, Math.PI * 2); ctx.stroke();
+        ctx.strokeStyle = 'rgba(255,255,255,.45)'; ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.arc(x, y, pr + 9, 0, Math.PI * 2); ctx.stroke();
+      }
+      if (st === 'fish') { // fish surfacing
+        ctx.fillStyle = '#f0954a';
+        ctx.beginPath(); ctx.ellipse(x, y - 12, 12, 7, 0, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.arc(x + 7, y - 14, 3, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = '#222'; ctx.beginPath(); ctx.arc(x + 8, y - 14, 1.5, 0, Math.PI * 2); ctx.fill();
+        ctx.strokeStyle = 'rgba(255,255,255,.8)'; ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.arc(x, y + 2, 20 + Math.sin(this.t * 5) * 4, 0, Math.PI * 2); ctx.stroke();
+      }
+    }
+    sign(60, 320, this.debrief.sign || this.sign);
+    // squirrel
+    const sx = this.pad === 0 ? 60 : this.pad === 6 ? 900 : 150 + (this.pad - 1) * 120;
+    const sy = this.pad === 0 || this.pad === 6 ? 330 : 388;
+    if (this.splash > 0) {
+      ctx.fillStyle = 'rgba(255,255,255,.8)';
+      for (let i = 0; i < 5; i++) {
+        const a = i * 1.3, d = this.splash * 60;
+        ctx.beginPath(); ctx.arc(sx + Math.cos(a) * d, sy - 30 + Math.sin(a) * d * 0.4, 4, 0, Math.PI * 2); ctx.fill();
+      }
+    }
+    drawSquirrel(sx, sy, 1, this.pad < 6, this.t || 0);
+    txt('Hop the lily pads (← →). White ring = that pad wets in 2 seconds. Fish up = splash!', W / 2, 505, 18, '#274060');
+  },
+});
+
+/* ---------- 2 · THE FENCE — the watchful owl ---------- */
+LEVELS.push({
+  name: 'The Fence',
+  sign: ['Careful… the owl', 'on the fence sees', 'everything.'],
+  debrief: {
+    layer: 'Layer 2 · The Fence',
+    real: 'Detection & Monitoring',
+    body: 'Even a squirrel that swims the moat has to cross the fence — and the owl is always watching. The instant it spots you, the bell rings.',
+    fact: 'Intrusion detection (IDS/IPS) and SIEM systems watch traffic around the clock and raise alarms on anything suspicious.',
+  },
+  init() { this.x = 80; this.spot = 0; },
+  update(dt) {
+    this.t = (this.t || 0) + dt;
+    const sp = 240 * dt;
+    if (keys.has('arrowleft') || keys.has('a')) this.x -= sp;
+    if (keys.has('arrowright') || keys.has('d')) this.x += sp;
+    this.x = Math.max(60, Math.min(900, this.x));
+    const beamX = 480 + Math.sin(this.t * 0.9) * 340;
+    if (Math.abs(this.x - beamX) < 55) this.spot = Math.min(1.2, this.spot + dt * 0.9);
+    else this.spot = Math.max(0, this.spot - dt * 1.4);
+    if (this.spot >= 1) { sfx.fail(); failLevel(() => { this.x = 80; this.spot = 0; }); return; }
+    if (this.x >= 895) clearLevel();
+  },
+  draw() {
+    sky(0, 440, '#8ed0f0', '#d5f1fc');
+    grass(440, 100);
+    // fence
+    ctx.strokeStyle = '#a5713d'; ctx.lineWidth = 6;
+    ctx.beginPath(); ctx.moveTo(40, 400); ctx.lineTo(920, 400); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(40, 430); ctx.lineTo(920, 430); ctx.stroke();
+    for (let x = 60; x <= 900; x += 75) {
+      ctx.fillStyle = '#a5713d'; ctx.fillRect(x - 5, 385, 10, 70);
+    }
+    // owl + beam
+    const beamX = 480 + Math.sin(this.t * 0.9) * 340;
+    ctx.fillStyle = 'rgba(255,235,120,.30)';
+    ctx.beginPath(); ctx.moveTo(480, 128); ctx.lineTo(beamX - 60, 440); ctx.lineTo(beamX + 60, 440); ctx.closePath(); ctx.fill();
+    // owl on a pole
+    ctx.fillStyle = '#7c8899'; ctx.fillRect(476, 130, 8, 60);
+    ctx.fillStyle = '#8a6f4d';
+    ctx.beginPath(); ctx.ellipse(480, 100, 22, 26, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#fff';
+    ctx.beginPath(); ctx.arc(472, 94, 7, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.arc(488, 94, 7, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#222';
+    ctx.beginPath(); ctx.arc(472 + (beamX - 480) * 0.01, 94, 3, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.arc(488 + (beamX - 480) * 0.01, 94, 3, 0, Math.PI * 2); ctx.fill();
+    // alert meter + bell
+    const hot = this.spot > 0;
+    if (hot) { txt('🔔', 480, 160, 22, '#e0533a'); }
+    rr(380, 495, 200, 16, 8, 'rgba(255,255,255,.75)');
+    rr(382, 497, Math.max(2, 196 * (this.spot / 1)), 12, 6, this.spot > 0.7 ? '#e0533a' : '#f0a544');
+    txt('Spotted meter — slip out of the beam to cool off!', W / 2, 530, 16, '#274060');
+    drawSquirrel(this.x, 435, 1, true, this.t, this.spot > 0.5 ? 'happy' : 'normal');
+    sign(60, 385, this.sign);
+  },
+});
+
+/* ---------- 3 · THE DOG — fetch while they nap ---------- */
+LEVELS.push({
+  name: 'The Dog',
+  sign: ['Only family gets in.', 'The dog watches.', '…when it’s awake.'],
+  debrief: {
+    layer: 'Layer 3 · The Dog',
+    real: 'Access Control & Least Privilege',
+    body: 'The dog doesn’t ask why — it just knows who belongs in the house. You don’t. But a napping dog is a very honest window.',
+    fact: 'Access control decides who and what may enter. “Least privilege” means every person, device, and app gets only the access it truly needs.',
+  },
+  init() {
+    this.x = 480; this.y = 490;
+    this.bones = [{ x: 140, y: 160 }, { x: 820, y: 160 }, { x: 480, y: 110 }];
+    this.got = 0;
+  },
+  dogAwake(t) { return (t % 5.6) >= 4.0; },
+  update(dt) {
+    this.t = (this.t || 0) + dt;
+    const sp = 230 * dt;
+    if (keys.has('arrowleft') || keys.has('a')) this.x -= sp;
+    if (keys.has('arrowright') || keys.has('d')) this.x += sp;
+    if (keys.has('arrowup') || keys.has('w')) this.y -= sp;
+    if (keys.has('arrowdown') || keys.has('s')) this.y += sp;
+    this.x = Math.max(50, Math.min(910, this.x));
+    this.y = Math.max(120, Math.min(505, this.y));
+    // danger zone while awake
+    if (this.dogAwake(this.t)) {
+      const dx = (this.x - 480) / 155, dy = (this.y - 400) / 95;
+      if (dx * dx + dy * dy < 1) {
+        failLevel(() => { this.x = 480; this.y = 490; }); return;
+      }
+    }
+    for (let i = 0; i < this.bones.length; i++) {
+      if (dist(this.x, this.y, this.bones[i].x, this.bones[i].y) < 34) {
+        this.bones.splice(i, 1); this.got++; sfx.pick();
+        if (this.got === 3) clearLevel();
+        break;
+      }
+    }
+  },
+  draw() {
+    // room
+    ctx.fillStyle = '#f2e3c8'; ctx.fillRect(0, 0, W, H);
+    ctx.fillStyle = '#d9b98a'; ctx.fillRect(0, 420, W, H - 420);
+    // shelves
+    ctx.fillStyle = '#a5713d';
+    ctx.fillRect(90, 185, 110, 10); ctx.fillRect(760, 185, 110, 10); ctx.fillRect(425, 135, 110, 10);
+    this.bones.forEach(b => drawBone(b.x, b.y, true));
+    // danger zone (subtle)
+    const awake = this.dogAwake(this.t);
+    if (awake) {
+      ctx.fillStyle = 'rgba(224,83,58,.14)';
+      ctx.beginPath(); ctx.ellipse(480, 400, 155, 95, 0, 0, Math.PI * 2); ctx.fill();
+    }
+    drawDog(480, 430, this.t, awake);
+    if (!awake) txt('Zzz…  The dog is napping — GO GO GO!', W / 2, 80, 20, '#3f7d3a');
+    else txt('The dog is awake! Keep your distance…', W / 2, 80, 20, '#e0533a');
+    drawSquirrel(this.x, this.y, 0.9, this.x < 480, this.t);
+    txt('Steal all 3 shiny bones (WASD / arrows). Never touch the red zone while it’s awake!', W / 2, 525, 17, '#5c3d16');
+  },
+});
+
+/* ---------- 4 · THE ROOM — find the cookie room ---------- */
+LEVELS.push({
+  name: 'The Cookie Room',
+  sign: ['Ten rooms. One cookie.', 'Read the map.'],
+  debrief: {
+    layer: 'Layer 4 · The Room',
+    real: 'Network Segmentation',
+    body: 'The house has many rooms, but the cookie is in just one. Even a squirrel inside the house can’t simply find everything — most doors lead to empty rooms.',
+    fact: 'Segmentation splits systems into zones (VLANs, air gaps, separate networks). A break-in in one zone doesn’t reach the rest.',
+  },
+  init() {
+    const names = ['Kitchen', 'Bedroom', 'Garage', 'Workshop', 'Pantry'];
+    this.doors = names.map((n, i) => ({ name: n, x: 96 + i * 168, item: ['pan', 'bed', 'car', 'wrench', '🍪'][i] }));
+    this.target = Math.floor(Math.random() * 5);
+    this.opening = -1; this.openT = 0;
+  },
+  update(dt) {
+    this.t = (this.t || 0) + dt;
+    if (this.opening >= 0) {
+      this.openT += dt;
+      if (this.openT > 1.3) {
+        const wasWrong = this.opening !== this.target;
+        this.opening = -1;
+        if (wasWrong) { this.target = Math.floor(Math.random() * 5); failLevel(); return; }
+      }
+      return;
+    }
+    for (const c of clicks) {
+      for (let i = 0; i < 5; i++) {
+        const d = this.doors[i];
+        if (inRect(c.x, c.y, d.x, 230, 130, 230)) {
+          sfx.pick();
+          if (i === this.target) clearLevel();
+          else { this.opening = i; this.openT = 0; }
+          return;
+        }
+      }
+    }
+  },
+  draw() {
+    ctx.fillStyle = '#e9d9f0'; ctx.fillRect(0, 0, W, H);
+    ctx.fillStyle = '#c7a8d8'; ctx.fillRect(0, 430, W, H - 430);
+    // map prop
+    rr(360, 90, 240, 110, 12, '#fff6e0');
+    ctx.strokeStyle = '#b8813f'; ctx.lineWidth = 3; ctx.stroke();
+    txt('— house map —', 480, 112, 17, '#5c3d16');
+    for (let i = 0; i < 5; i++) {
+      const mx = 392 + i * 44;
+      ctx.fillStyle = '#d9c49a'; ctx.fillRect(mx, 140, 34, 40);
+      if (i === this.target) txt('🍪', mx + 17, 158, 18, '#000');
+    }
+    txt('…and the map says the cookie is in the', 480, 215, 15, '#5c3d16', 'center', false);
+    // doors
+    for (let i = 0; i < 5; i++) {
+      const d = this.doors[i];
+      const isOpen = this.opening === i;
+      const swing = isOpen ? Math.sin(Math.min(1, this.openT / 0.4)) * 60 : 0;
+      ctx.save(); ctx.translate(d.x, 230);
+      ctx.fillStyle = '#7a4a1e';
+      if (isOpen) { ctx.fillStyle = '#4a2c10'; ctx.fillRect(0, 0, 130, 230); // open dark
+        // reveal
+        txt(i === this.target ? '🍪🍪🍪' : ['🍳', '🛏️', '🚗', '🔧', ''][i] || '🧦', 65, 120, 44, '#000');
+      }
+      ctx.translate(swing * 0.02, 0);
+      rr(0, 0, 130 - (isOpen ? 30 : 0), 230, 8, '#b3762f');
+      ctx.fillStyle = '#f4d28a'; ctx.beginPath(); ctx.arc(105, 115, 5, 0, Math.PI * 2); ctx.fill();
+      ctx.restore();
+      // label plate
+      rr(d.x + 15, 200, 100, 26, 13, '#fff');
+      txt(d.name, d.x + 65, 214, 15, '#5c3d16');
+    }
+    sign(70, 430, this.sign);
+    if (this.opening >= 0) {
+      txt(this.opening === this.target ? 'COOKIE ROOM!!' : 'Boo — empty room!', W / 2, 495, 26,
+          this.opening === this.target ? '#3f7d3a' : '#e0533a');
+    } else {
+      txt('Check the map, then click the right door. Wrong doors cost an acorn!', W / 2, 500, 17, '#5c3d16');
+    }
+  },
+});
+
+/* ---------- 5 · THE BOX — puzzle box flaps ---------- */
+LEVELS.push({
+  name: 'The Box',
+  sign: ['A puzzle box.', 'Wrong flap =', 'boing!'],
+  debrief: {
+    layer: 'Layer 5 · The Box',
+    real: 'Endpoint / Host Protection',
+    body: 'The cookie isn’t just sitting around — it’s inside a tough puzzle box that boings at the wrong move. A room with a strong box in it is a hard room to raid.',
+    fact: 'Every computer is an “endpoint.” Hardening means patches, endpoint protection (EDR/antivirus), and host firewalls — each device defends itself.',
+  },
+  init() {
+    const dirs = ['N', 'S', 'E', 'W'];
+    this.seq = [];
+    for (let i = 0; i < 5; i++) this.seq.push(dirs[Math.floor(Math.random() * 4)]);
+    this.phase = 'show'; this.si = 0; this.step = 0; this.showT = 0; this.flashFlap = null; this.flashT = 0;
+    this.replays = 2;    // 2 pattern replays per attempt
+    this.btn = { x: 700, y: 455, w: 130, h: 44 };
+  },
+  flapRect(d) {
+    switch (d) {
+      case 'N': return [390, 175, 180, 42];
+      case 'S': return [390, 400, 180, 42];
+      case 'W': return [338, 225, 52, 175];
+      case 'E': return [570, 225, 52, 175];
+    }
+  },
+  update(dt) {
+    this.t = (this.t || 0) + dt;
+    this.flashT = Math.max(0, this.flashT - dt);
+    if (this.phase === 'show') {
+      this.showT += dt;
+      if (this.showT > 0.55) {
+        this.showT = 0; this.si++;
+        if (this.si >= this.seq.length) { this.phase = 'input'; this.step = 0; }
+      }
+      return;
+    }
+    // replay button (input phase only, budget of 2 per attempt)
+    if (this.replays > 0) {
+      let hit = pressed.has('r');
+      for (const c of clicks) if (inRect(c.x, c.y, this.btn.x, this.btn.y, this.btn.w, this.btn.h)) hit = true;
+      if (hit) {
+        this.replays--; sfx.hop();
+        this.phase = 'show'; this.si = 0; this.step = 0; this.showT = 0;
+        return;
+      }
+    }
+    for (const c of clicks) {
+      for (const d of ['N', 'S', 'E', 'W']) {
+        const [x, y, w, h] = this.flapRect(d);
+        if (inRect(c.x, c.y, x, y, w, h)) {
+          if (d === this.seq[this.step]) {
+            this.flashFlap = d; this.flashT = 0.3; this.step++; sfx.pick();
+            if (this.step >= this.seq.length) clearLevel();
+          } else {
+            failLevel(() => this.init());
+          }
+          return;
+        }
+      }
+    }
+  },
+  draw() {
+    ctx.fillStyle = '#e4efe0'; ctx.fillRect(0, 0, W, H);
+    // box
+    rr(390, 215, 180, 180, 10, '#b3762f');
+    ctx.strokeStyle = '#7a4a1e'; ctx.lineWidth = 4; ctx.stroke();
+    txt('?', 480, 305, 44, '#7a4a1e');
+    // flaps
+    for (const d of ['N', 'S', 'E', 'W']) {
+      const [x, y, w, h] = this.flapRect(d);
+      let hot = false;
+      if (this.phase === 'show') hot = this.seq[this.si] === d;
+      if (this.flashFlap === d && this.flashT > 0) hot = true;
+      rr(x, y, w, h, 8, hot ? '#ffd94a' : '#d9a860');
+      ctx.strokeStyle = '#7a4a1e'; ctx.stroke();
+      txt({ N: '▲', S: '▼', E: '▶', W: '◀' }[d], x + w / 2, y + h / 2, 20, '#5c3d16');
+    }
+    // progress dots
+    for (let i = 0; i < 5; i++) {
+      ctx.fillStyle = i < this.step ? '#3f7d3a' : 'rgba(0,0,0,.15)';
+      ctx.beginPath(); ctx.arc(420 + i * 24, 475, 8, 0, Math.PI * 2); ctx.fill();
+    }
+    // replay button
+    const canReplay = this.replays > 0 && this.phase === 'input';
+    rr(this.btn.x, this.btn.y, this.btn.w, this.btn.h, 10, canReplay ? '#f0d9a8' : 'rgba(120,126,138,.3)');
+    ctx.strokeStyle = canReplay ? '#7a4a1e' : '#8a8f98'; ctx.lineWidth = 3; ctx.stroke();
+    txt(canReplay ? `↻ Replay  ×${this.replays}` : '↻ No replays left',
+        this.btn.x + this.btn.w / 2, this.btn.y + this.btn.h / 2, 16, canReplay ? '#5c3d16' : '#8a8f98');
+    txt(this.phase === 'show' ? 'Memorize the pattern…'
+        : 'Now flip the flaps in the same order! Forgot? Hit ↻ Replay (or R).',
+        W / 2, 90, 20, '#33503a');
+    sign(70, 300, this.sign);
+  },
+});
+
+/* ---------- 6 · THE LOCK — key AND paw ---------- */
+LEVELS.push({
+  name: 'The Lock',
+  sign: ['One key isn’t enough.', 'You need the star key…', 'and the paw.'],
+  debrief: {
+    layer: 'Layer 6 · The Lock',
+    real: 'Authentication & Multi-Factor',
+    body: 'The lock has two secrets: the right key AND the right paw. Having one of them proves nothing. Having both proves it was you.',
+    fact: 'Multi-factor authentication (MFA) combines things: what you know (password), what you have (token/app), or what you are (fingerprint/face).',
+  },
+  init() { this.stage = 'key'; this.target = Math.floor(Math.random() * 6); this.jingle = 0; },
+  update(dt) {
+    this.t = (this.t || 0) + dt;
+    this.jingle = Math.max(0, this.jingle - dt);
+    if (this.stage === 'key') {
+      for (const c of clicks) {
+        for (let i = 0; i < 6; i++) {
+          const kx = 130 + i * 130, ky = 350;
+          if (dist(c.x, c.y, kx, ky) < 45) {
+            if (i === this.target) { this.stage = 'paw'; sfx.pick(); }
+            else { this.jingle = 0.6; failLevel(() => { this.stage = 'key'; }); }
+            return;
+          }
+        }
+      }
+    } else {
+      for (const c of clicks) {
+        if (dist(c.x, c.y, 480, 330) < 70) clearLevel();
+      }
+    }
+  },
+  draw() {
+    ctx.fillStyle = '#dfe9f2'; ctx.fillRect(0, 0, W, H);
+    if (this.stage === 'key') {
+      // lock with star
+      ctx.fillStyle = '#f0b429';
+      rr(430, 100, 100, 90, 14, '#f0b429');
+      ctx.strokeStyle = '#9c6a12'; ctx.lineWidth = 4; ctx.stroke();
+      txt('★', 480, 145, 40, '#5c3d16');
+      txt('This lock wants the key with the…', 480, 220, 19, '#41506b');
+      txt('Pick the star key!', 480, 248, 19, '#41506b');
+      for (let i = 0; i < 6; i++) {
+        const kx = 130 + i * 130, ky = 380;
+        const shake = this.jingle > 0 && i === (this.target + 3) % 6 ? Math.sin(this.t * 40) * 4 : 0;
+        drawKey(kx + shake, ky, 1.5, i === this.target, '#eef1f7');
+      }
+      txt('Six keys, one with a star. The wrong one jingles loudly… and costs an acorn.', W / 2, 500, 17, '#41506b');
+    } else {
+      ctx.fillStyle = '#f0b429';
+      rr(430, 100, 100, 90, 14, '#f0b429');
+      txt('★', 480, 145, 40, '#5c3d16');
+      txt('Step 1 ✓ — the star key turned! Now…', 480, 230, 19, '#41506b');
+      // paw pad
+      const glow = 0.5 + Math.sin(this.t * 3) * 0.3;
+      ctx.fillStyle = `rgba(120,200,120,${glow})`;
+      ctx.beginPath(); ctx.arc(480, 340, 70, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#f6f3ee';
+      ctx.beginPath(); ctx.arc(480, 340, 58, 0, Math.PI * 2); ctx.fill();
+      drawPaw(480, 340, 2.2, '#b9a89a');
+      txt('Step 2: press your paw on the pad!', 480, 470, 21, '#3f7d3a');
+    }
+    sign(70, 300, this.sign);
+  },
+});
+
+/* ---------- 7 · THE FOIL — unwrap the scramble ---------- */
+LEVELS.push({
+  name: 'The Foil',
+  sign: ['Foil scrambles the cookie.', 'Unscramble it!'],
+  debrief: {
+    layer: 'Layer 7 · The Foil',
+    real: 'Encryption',
+    body: 'Even a squirrel with a picked key only finds a foil-wrapped lump with scrambled letters. The cookie only makes sense to the one paw that knows the pattern.',
+    fact: 'Encryption turns data into gibberish. Even if it’s stolen or peeked at, it’s unreadable without the key.',
+  },
+  init() {
+    const letters = ['C', 'O', 'O', 'K', 'I', 'E'];
+    this.bubbles = letters.slice();
+    do {
+      for (let i = this.bubbles.length - 1; i > 0; i--) {          // Fisher-Yates shuffle
+        const j = Math.floor(Math.random() * (i + 1));
+        [this.bubbles[i], this.bubbles[j]] = [this.bubbles[j], this.bubbles[i]];
+      }
+    } while (this.bubbles.join('') === 'COOKIE');                   // don't start pre-solved
+    this.got = []; this.shake = 0;
+  },
+  update(dt) {
+    this.t = (this.t || 0) + dt;
+    this.shake = Math.max(0, this.shake - dt);
+    for (const c of clicks) {
+      for (let i = 0; i < 6; i++) {
+        const bx = 270 + i * 82, by = 200;
+        if (this.bubbles[i] !== null && dist(c.x, c.y, bx, by) < 30) {
+          if (this.bubbles[i] === 'COOKIE'[this.got.length]) {
+            const letter = this.bubbles[i];
+            this.bubbles[i] = null; this.got.push(letter);
+            sfx.pick();
+            if (this.got.length === 6) clearLevel();
+          } else {
+            this.shake = 0.5;
+            failLevel(() => this.init());
+          }
+          return;
+        }
+      }
+    }
+  },
+  draw() {
+    ctx.fillStyle = '#e9e2d4'; ctx.fillRect(0, 0, W, H);
+    // built word slots
+    for (let i = 0; i < 6; i++) {
+      const sx = 336 + i * 48;
+      rr(sx, 80, 40, 44, 8, i < this.got.length ? '#3f7d3a' : 'rgba(0,0,0,.12)');
+      if (i < this.got.length) txt('COOKIE'[i], sx + 20, 103, 24, '#fff');
+    }
+    txt('Spell the cookie to unwrap the foil — click the letters in order.', 480, 150, 18, '#5c4a33');
+    // foil-wrapped cookie (crinkly silver lump)
+    const sh = this.shake > 0 ? Math.sin(this.t * 50) * 5 : 0;
+    ctx.save(); ctx.translate(480 + sh, 330);
+    ctx.fillStyle = '#c8ccd6';
+    ctx.beginPath();
+    for (let a = 0; a < Math.PI * 2; a += 0.3) {
+      const r = 85 + Math.sin(a * 7 + this.t) * 8;
+      const px = Math.cos(a) * r, py = Math.sin(a) * r * 0.7;
+      a === 0 ? ctx.moveTo(px, py) : ctx.lineTo(px, py);
+    }
+    ctx.closePath(); ctx.fill();
+    ctx.strokeStyle = '#9aa1b0'; ctx.lineWidth = 3; ctx.stroke();
+    txt('???', 0, 0, 30, '#77808f');
+    ctx.restore();
+    // letter bubbles
+    for (let i = 0; i < 6; i++) {
+      if (this.bubbles[i] === null) continue;
+      const bx = 270 + i * 82, by = 200;
+      ctx.fillStyle = '#fff';
+      ctx.beginPath(); ctx.arc(bx, by, 29, 0, Math.PI * 2); ctx.fill();
+      ctx.strokeStyle = '#8a5a2b'; ctx.lineWidth = 3; ctx.stroke();
+      txt(this.bubbles[i], bx, by + 1, 26, '#5c3d16');
+    }
+    sign(70, 400, this.sign);
+    txt('A wrong letter crumples the foil (and costs an acorn).', W / 2, 505, 16, '#5c4a33');
+  },
+});
+
+/* ---------- 8 · THE COOKIE — the final nibble ---------- */
+LEVELS.push({
+  name: 'The Cookie',
+  sign: ['“Not for squirrels.”', 'Worth the risk.'],
+  debrief: {
+    layer: 'Layer 8 · The Cookie',
+    real: 'The Crown Jewels',
+    body: 'The squirrel made it through all eight layers for this: the single most valuable thing in the whole house. That’s exactly why so much was protecting it.',
+    fact: 'The “crown jewels” — customer data, credentials, source code — sit behind every other control, because losing them would be the worst possible outcome.',
+  },
+  init() { this.nibbles = 0; this.hopT = 0; },
+  update(dt) {
+    this.t = (this.t || 0) + dt;
+    if (this.nibbles >= 3) return;
+    if (pressed.has(' ') || pressed.has('enter')) this.nibble();
+    for (const c of clicks) {
+      if (dist(c.x, c.y, 480, 300) < 85) this.nibble();
+    }
+  },
+  nibble() {
+    if (this.nibbles >= 3) return;
+    this.nibbles++; this.hopT = 0.4;
+    sfx.nibble();
+    if (this.nibbles === 3) {
+      // confetti for the win screen
+      game.confetti = [];
+      for (let i = 0; i < 120; i++) {
+        game.confetti.push({
+          x: Math.random() * W, y: Math.random() * -H,
+          vy: 60 + Math.random() * 120, vx: (Math.random() - 0.5) * 60,
+          c: ['#e0533a', '#f0b429', '#3f7d3a', '#3f6fd0', '#d067a8'][i % 5],
+          s: 4 + Math.random() * 6,
+        });
+      }
+      clearLevel();
+    }
+  },
+  draw() {
+    sky(0, 420, '#ffe6c2', '#fff3df');
+    grass(420, 120);
+    // pedestal
+    ctx.fillStyle = '#9aa1b0'; ctx.fillRect(440, 380, 80, 70);
+    ctx.fillStyle = '#b6bcc8'; ctx.fillRect(425, 372, 110, 14);
+    drawCookie(480, 300, 75, this.nibbles);
+    // the note
+    rr(640, 250, 150, 90, 8, '#fff6e0');
+    ctx.strokeStyle = '#b8813f'; ctx.lineWidth = 3; ctx.stroke();
+    txt('“Not for', 715, 278, 17, '#5c3d16');
+    txt('squirrels.”', 715, 302, 17, '#5c3d16');
+    txt('— The Cookie', 715, 324, 12, '#8a6a3a', 'center', false);
+    const bounce = this.hopT > 0 ? Math.sin(this.hopT * 20) * 10 : 0;
+    drawSquirrel(280, 420 - Math.abs(bounce), 1.3, true, this.t, 'happy');
+    txt('Three nibbles. One legendary squirrel.', 480, 100, 22, '#8a5a2b');
+    txt('Click the cookie (or press SPACE) ×3 to finish the heist!', 480, 505, 17, '#5c3d16');
+  },
+});
+
+/* ============================================================
+   SCREENS — title / intro / lintro / debrief / over / win
+   ============================================================ */
+const intro = { i: 0, t: 0 };
+const INTRO_SCENES = [
+  (t) => { // scene 1: squirrel in the tree sees the cookie
+    sky(0, 440, '#8ed0f0', '#d5f1fc'); grass(440, 100);
+    ctx.fillStyle = '#6b4423'; ctx.fillRect(120, 160, 34, 290);   // trunk
+    ctx.fillStyle = '#5fae52';
+    [[137, 200, 110], [100, 260, 80], [180, 260, 80], [137, 320, 70]].forEach(([cx, cy, r]) => {
+      ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2); ctx.fill();
+    });
+    drawSquirrel(230, 210, 1.2, false, t);
+    txt('A squirrel in a tree saw something tasty…', W / 2, 480, 22, '#274060');
+  },
+  (t) => { // scene 2: cookie goes into the box
+    sky(0, 440, '#ffe6c2', '#fff3df'); grass(440, 100);
+    ctx.fillStyle = '#a5713d'; ctx.fillRect(300, 430, 360, 20);   // table
+    rr(360, 300, 240, 140, 10, '#b3762f');
+    ctx.strokeStyle = '#7a4a1e'; ctx.lineWidth = 4; ctx.stroke();
+    const bob = Math.sin(t * 3) * 6;
+    drawCookie(480, 230 + bob, 46, 0);
+    txt('…a cookie, sliding into a box…', W / 2, 480, 22, '#5c3d16');
+  },
+  (t) => { // scene 3: box goes into the house
+    sky(0, 440, '#ffd9a0', '#ffe9c8'); grass(440, 100);
+    ctx.fillStyle = '#3f8fd0'; ctx.fillRect(0, 400, W, 50);       // moat
+    drawHouse(560, 180, 300, 240, '#7a4a1e');
+    // fence
+    ctx.strokeStyle = '#a5713d'; ctx.lineWidth = 6;
+    ctx.beginPath(); ctx.moveTo(60, 400); ctx.lineTo(540, 400); ctx.stroke();
+    for (let x = 90; x < 540; x += 70) ctx.fillRect(x - 4, 375, 8, 50);
+    drawDog(520, 420, t, true);
+    const walk = Math.floor(t * 2) % 2 ? 0 : 8;
+    rr(200 + walk, 350, 90, 60, 8, '#b3762f');
+    drawSquirrel(150, 430, 1, true, t);
+    txt('…and the box is locked inside a room… in a house… behind a moat.', W / 2, 480, 20, '#5c3d16');
+  },
+  (t) => { // scene 4: the quest
+    sky(0, 440, '#2b3a67', '#4a5d94'); grass(440, 100);
+    drawSquirrel(480, 440, 1.6, false, t, 'happy');
+    txt('EIGHT LAYERS STAND IN THE WAY.', 480, 200, 30, '#ffd94a');
+    txt('One very determined squirrel. One cookie.', 480, 250, 22, '#fff');
+  },
+];
+
+function drawTitle(t) {
+  sky(0, 440, '#2b3a67', '#4a5d94');
+  for (let i = 0; i < 25; i++) {
+    const sx = (i * 137 + t * 6) % W, sy = 40 + (i * 71) % 300;
+    ctx.fillStyle = 'rgba(255,255,255,.7)';
+    ctx.beginPath(); ctx.arc(sx, sy, 1.5 + (i % 3), 0, Math.PI * 2); ctx.fill();
+  }
+  grass(440, 100);
+  drawSquirrel(250, 440, 1.8, false, t, 'happy');
+  drawCookie(700, 330, 60, 0);
+  txt('THE COOKIE HEIST', 480, 140, 52, '#ffd94a');
+  txt("A squirrel's defense-in-depth adventure", 480, 195, 21, '#fff');
+  txt('8 layers · 5 acorns · no time limit · one cookie', 480, 235, 17, '#cdd6ee', 'center', false);
+  if (Math.floor(t * 1.5) % 2 === 0) txt('Click or press SPACE to start', 480, 470, 22, '#fff');
+}
+
+function drawLevelIntro() {
+  const L = LEVELS[game.idx];
+  sky(0, 440, '#dfe9f2', '#f4f7fb'); grass(440, 100);
+  drawSquirrel(480, 430, 1.5, false, performance.now() / 1000, 'happy');
+  txt(`Layer ${game.idx + 1} of 8`, 480, 100, 20, '#8a93a8');
+  txt(L.name, 480, 150, 48, '#2b3a67');
+  sign(480, 400, L.sign);
+  if (Math.floor(performance.now() / 700) % 2 === 0)
+    txt('SPACE / click to begin the layer', 480, 500, 19, '#5c6678');
+}
+
+function drawDebrief() {
+  const L = LEVELS[game.idx];
+  sky(0, 440, '#e8f3e4', '#f4f9f0'); grass(440, 100);
+  // score card
+  rr(140, 70, 680, 330, 16, '#fff');
+  ctx.strokeStyle = '#3f7d3a'; ctx.lineWidth = 4; ctx.stroke();
+  txt('LAYER CONQUERED!', 480, 105, 30, '#3f7d3a');
+  txt(`+${game.lastBase} base   ·   +${game.lastBonus} speed bonus`, 480, 140, 19, '#5c6678');
+  txt(L.debrief.layer, 480, 185, 22, '#2b3a67');
+  txt('Real name: ' + L.debrief.real, 480, 215, 18, '#8a5a2b');
+  // wrapped body text
+  const words = L.debrief.body.split(' ');
+  let line = '', lines = [];
+  for (const w of words) {
+    if (ctx.measureText((line + w).length ? line + w : w).width > 520 && line) { lines.push(line); line = w + ' '; }
+    else line += w + ' ';
+  }
+  lines.push(line);
+  ctx.font = '17px ' + FONT;
+  lines.slice(0, 3).forEach((l, i) => txt(l.trim(), 480, 250 + i * 24, 17, '#333c4d', 'center', false));
+  // wrap the security fact into up to 2 lines
+  const factWords = ('💡 ' + L.debrief.fact).split(' ');
+  let fl = '', flines = [];
+  for (const w of factWords) {
+    if (ctx.measureText(fl + w).width > 545 && fl) { flines.push(fl); fl = w + ' '; }
+    else fl += w + ' ';
+  }
+  flines.push(fl);
+  flines = flines.slice(0, 2);
+  rr(180, 326, 600, 20 + flines.length * 20, 10, '#fff6e0');
+  flines.forEach((l, i) => txt(l.trim(), 480, 340 + i * 20, 15, '#5c3d16', 'center', false));
+  txt('Score: ' + game.score + '     Acorns: ' + '🌰'.repeat(Math.max(0, game.lives)), 480, 470, 19, '#2b3a67');
+  if (Math.floor(performance.now() / 700) % 2 === 0)
+    txt(game.idx < 7 ? 'SPACE / click for the next layer' : 'SPACE / click to finish the heist', 480, 505, 19, '#3f7d3a');
+}
+
+function drawOver(t) {
+  sky(0, 440, '#4a3540', '#6b4a55'); grass(440, 100);
+  drawSquirrel(480, 440, 1.6, false, t);
+  txt('OUT OF ACORNS!', 480, 150, 48, '#e0533a');
+  txt('The cookie is still safe in its box.', 480, 210, 24, '#fff');
+  txt('(That’s the point of the layers — even a brave squirrel can lose.)', 480, 250, 17, '#e8d0d8', 'center', false);
+  txt('Score: ' + game.score, 480, 300, 22, '#ffd94a');
+  if (Math.floor(t * 1.5) % 2 === 0) txt('SPACE / click to try again', 480, 470, 22, '#fff');
+}
+
+function rankFor(score) {
+  if (score >= 2900) return 'Cookie Legend 🍪';
+  if (score >= 2400) return 'Acorn Ace 🌰';
+  if (score >= 1800) return 'Pantry Pro 🥜';
+  return 'Snoopy Squirrel 🐿️';
+}
+function drawWin(t) {
+  sky(0, 440, '#2b3a67', '#4a5d94'); grass(440, 100);
+  game.confetti.forEach(p => {
+    ctx.fillStyle = p.c;
+    ctx.fillRect(p.x, p.y, p.s, p.s);
+  });
+  drawSquirrel(480, 430, 1.7, false, t, 'happy');
+  txt('THE HEIST IS COMPLETE!', 480, 120, 46, '#ffd94a');
+  txt('8 layers. 1 squirrel. 1 cookie.', 480, 175, 22, '#fff');
+  txt('Final score: ' + game.score, 480, 235, 30, '#fff');
+  txt('Rank: ' + rankFor(game.score), 480, 280, 24, '#8ee08a');
+  txt('Defense in depth: lots of easy shields, one after another.', 480, 330, 17, '#cdd6ee', 'center', false);
+  txt('The squirrel never had to beat them all at once — but had to beat all of them.', 480, 356, 17, '#cdd6ee', 'center', false);
+  if (Math.floor(t * 1.5) % 2 === 0) txt('SPACE / click to play again', 480, 480, 22, '#fff');
+}
+
+function drawHUD() {
+  ctx.fillStyle = '#22304e'; ctx.fillRect(0, 0, W, HUD_H);
+  for (let i = 0; i < 5; i++) drawAcorn(36 + i * 34, 30, 1.4, i >= game.lives);
+  txt(`Layer ${game.idx + 1}/8 — ${LEVELS[game.idx].name}`, 250, 30, 20, '#fff', 'left');
+  txt('Score: ' + game.score, 700, 30, 20, '#ffd94a', 'center');
+  txt(game.levelT.toFixed(1) + 's', 900, 30, 18, '#9fb0d0', 'right');
+}
+
+/* ============================================================
+   MAIN LOOP
+   ============================================================ */
+let last = performance.now();
+function frame(now) {
+  const dt = Math.min(0.05, (now - last) / 1000);
+  last = now;
+  const t = now / 1000;
+
+  // confetti always falls
+  if (game.state === 'win') {
+    game.confetti.forEach(p => {
+      p.y += p.vy * dt; p.x += p.vx * dt;
+      if (p.y > H) { p.y = -10; p.x = Math.random() * W; }
+    });
+  }
+  game.flash = Math.max(0, game.flash - dt);
+  game.inv = Math.max(0, game.inv - dt);
+
+  ctx.clearRect(0, 0, W, H);
+
+  switch (game.state) {
+    case 'title':
+      drawTitle(t);
+      if (keyOrClick()) { intro.i = 0; intro.t = 0; game.state = 'intro'; }
+      break;
+
+    case 'intro':
+      intro.t += dt;
+      INTRO_SCENES[intro.i](intro.t);
+      txt(`(${intro.i + 1}/4)`, 930, 520, 15, 'rgba(0,0,0,.4)', 'right', false);
+      if (intro.t > 3.4 || keyOrClick()) {
+        intro.i++; intro.t = 0;
+        if (intro.i >= 4) { resetGame(); }
+      }
+      break;
+
+    case 'lintro':
+      drawLevelIntro();
+      if (keyOrClick()) {
+        game.state = 'play'; game.levelT = 0;
+        LEVELS[game.idx].init();
+      }
+      break;
+
+    case 'play': {
+      const L = LEVELS[game.idx];
+      game.levelT += dt;
+      L.update(dt);
+      if (game.state === 'play') L.draw();
+      drawHUD();
+      if (game.flash > 0) {
+        ctx.fillStyle = `rgba(224,83,58,${game.flash * 0.35})`;
+        ctx.fillRect(0, 0, W, H);
+      }
+      break;
+    }
+
+    case 'debrief':
+      drawDebrief();
+      if (keyOrClick()) {
+        game.idx++;
+        if (game.idx >= 8) game.state = 'win';
+        else startLevelIntro();
+      }
+      break;
+
+    case 'over':
+      drawOver(t);
+      if (keyOrClick()) resetGame();
+      break;
+
+    case 'win':
+      drawWin(t);
+      if (keyOrClick()) { game.state = 'title'; }
+      break;
+  }
+
+  pressed.clear();
+  if (game.state === 'play') { /* clicks already consumed by levels */ }
+  clicks = [];
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
