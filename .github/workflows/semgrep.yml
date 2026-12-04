@@ -1,0 +1,27 @@
+name: Semgrep
+
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  semgrep:
+    name: SAST scan
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+
+      # OSS CLI from PyPI only. Pinned version; no Semgrep account, token,
+      # or Cloud/AppSec Platform involved.
+      - name: Install Semgrep
+        run: pip install semgrep==1.187.0
+
+      # Fetch community rules at runtime and scan locally.
+      # --error fails the job on findings; --metrics off disables telemetry.
+      - name: Run Semgrep
+        run: semgrep scan --config p/default --error --metrics off .
